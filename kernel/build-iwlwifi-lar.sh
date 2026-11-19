@@ -4,7 +4,13 @@
 # Intel card with LAR stops marking its wiphy self-managed and instead follows
 # the standard cfg80211 regulatory domain. This is what allows a 5 GHz AP.
 #
-# Re-run this after every kernel upgrade.
+# Re-run this after every kernel upgrade, or let the pacman hook
+# (/etc/pacman.d/hooks/90-iwlwifi-lar.hook) do it.
+#
+# Usage: build-iwlwifi-lar.sh [kernel-release]
+#   The argument defaults to the running kernel (uname -r). Pass an installed
+#   kernel release to build for a kernel that is not running yet (the usual
+#   case right after a kernel upgrade, before the reboot).
 #
 # Overrides:
 #   SRC_VER=x.y.z   force the kernel.org source version (default: autodetect)
@@ -18,7 +24,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PATCH="$HERE/iwlwifi-lar-disable.patch"
 CACHE="${WIPLEX_KERNEL_CACHE:-/var/cache/wiplex-kernel}"
 
-KVER="$(uname -r)"
+KVER="${1:-$(uname -r)}"
 BUILD="/lib/modules/${KVER}/build"
 DST="/lib/modules/${KVER}/kernel/drivers/net/wireless/intel/iwlwifi"
 
@@ -43,7 +49,11 @@ elif [ "${VER#*-rc}" != "$VER" ]; then
     URLS+=("https://github.com/torvalds/linux/archive/refs/tags/v${VER}.tar.gz")
     URLS+=("https://git.kernel.org/torvalds/t/linux-${VER}.tar.gz")
 else
-    case "$VER" in *.[0-9]0) VER="${VER%.0}" ;; esac
+    # A distro kernel.release of X.Y.0 is the X.Y release: kernel.org names
+    # that tarball linux-X.Y.tar.xz (there is no linux-X.Y.0.tar.xz), while
+    # point releases keep their full X.Y.Z name (e.g. linux-7.3.10.tar.xz).
+    # Only ever drop a trailing ".0" that is the whole third component.
+    case "$VER" in *.*.0) VER="${VER%.0}" ;; esac
     URLS+=("https://cdn.kernel.org/pub/linux/kernel/v${MAJ}.x/linux-${VER}.tar.xz")
 fi
 

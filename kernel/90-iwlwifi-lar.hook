@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = linux73
+Target = linux73-headers
+
+[Action]
+Description = Rebuilding patched iwlwifi/iwlmvm (Intel LAR, 5 GHz AP)...
+When = PostTransaction
+Exec = /usr/local/sbin/iwlwifi-lar-hook

@@ -47,6 +47,35 @@ sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlwifi && sudo modprobe iwlmvm
 
 Set `COUNTRY` in `/etc/wiplex.conf` and reload wiplex.
 
+### Rebuilding automatically after a kernel upgrade
+
+The pacman hook in this directory rebuilds the patched modules for every
+installed kernel whose `iwlwifi.ko.zst` came back (i.e. every kernel that no
+longer carries the patch). Install it once:
+
+```sh
+sudo install -m 0755 kernel/iwlwifi-lar-hook.sh /usr/local/sbin/iwlwifi-lar-hook
+sudo install -m 0644 kernel/90-iwlwifi-lar.hook /etc/pacman.d/hooks/90-iwlwifi-lar.hook
+```
+
+It triggers on `linux73`/`linux73-headers` (edit the `Target` lines for other
+kernel packages) and runs at `PostTransaction`, so the build targets the newly
+installed kernel even though it is not running yet. The whole transaction blocks
+for the build: the first time a new kernel point release appears, the builder
+downloads that kernel's tarball (~155 MiB, cached in
+`/var/cache/wiplex-kernel`) and compiles for two to three minutes. Output goes
+to `/var/log/iwlwifi-lar.log`.
+
+Check what it would do without building:
+
+```sh
+sudo /usr/local/sbin/iwlwifi-lar-hook --dry-run
+```
+
+After the rebuild the running kernel still uses the modules loaded at boot; the
+patched ones take effect on the next reboot (or after the `modprobe` reload
+above).
+
 ## Revert
 
 ```sh
@@ -56,7 +85,8 @@ sudo ./restore-iwlwifi.sh
 ## Caveats
 
 - **Re-run `build-iwlwifi-lar.sh` after every kernel upgrade** — the package
-  manager replaces the modules and your patched ones are gone.
+  manager replaces the modules and your patched ones are gone. The pacman hook
+  above does this for you.
 - It compiles `iwlwifi.ko` and `mvm/iwlmvm.ko`. `CONFIG_MODULE_SIG_FORCE=y`
   kernels will reject the unsigned build; check your kernel config.
 - Other vendors (Atheros, Broadcom, MediaTek, ...) use different mechanisms.
