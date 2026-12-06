@@ -106,6 +106,9 @@ sudo systemctl restart wiplex    # full reset (needed if you change interfaces)
 | `FREE_RADIO_ON_WIRED` | `yes` | Disconnect the WiFi client on a wired uplink (AP gets a fixed channel). |
 | `STUCK_TIMEOUT` | `45` | Clear a stuck BSSID pin after this many seconds. |
 | `UPLINK_CONN` | empty | Fix a specific NM connection for the uplink; empty = auto-detect. |
+| `IPV4_UPLINK_IF` | empty | Egress interface for AP clients IPv4; empty = IPv4 default-route device. |
+| `IPV6_UPLINK_IF` | empty | Egress interface for AP clients IPv6; empty = IPv6 default-route device. |
+| `DNS_UPSTREAM6` | empty | dnsmasq upstream DNS over IPv6; empty = read /etc/resolv.conf. |
 
 ### Uplink modes (hybrid)
 

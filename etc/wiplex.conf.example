@@ -80,3 +80,11 @@ FREE_RADIO_ON_WIRED="yes"
 
 # Optional: fix a specific NetworkManager connection for the uplink.
 UPLINK_CONN=""
+# IPv4/IPv6 egress for AP clients. Empty = that family default-route device.
+# Set them when IPv4 and IPv6 leave through different interfaces, e.g. an
+# IPIP tunnel for IPv4 and the WiFi client for IPv6.
+IPV4_UPLINK_IF=""
+IPV6_UPLINK_IF=""
+
+# Optional IPv6 DNS for dnsmasq own upstream (bypasses /etc/resolv.conf).
+DNS_UPSTREAM6=""

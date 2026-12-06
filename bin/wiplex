@@ -58,6 +58,9 @@ DFS_COOLDOWN="90"       # seconds between DFS-avoidance attempts
 FREE_RADIO_ON_WIRED="yes"  # disconnect the client while on wired uplink
 STUCK_TIMEOUT="45"      # clear a stuck BSSID pin after this many seconds
 UPLINK_CONN=""          # NM connection name/uuid; empty = auto-detect
+IPV4_UPLINK_IF=""       # AP clients IPv4 egress; empty = IPv4 default-route dev
+IPV6_UPLINK_IF=""       # AP clients IPv6 egress; empty = IPv6 default-route dev
+DNS_UPSTREAM6=""        # dnsmasq upstream DNS over IPv6; empty = /etc/resolv.conf
 NFT_TABLE="wiplex"
 
 # shellcheck disable=SC1090
@@ -99,7 +102,12 @@ trap 'RELOAD=1' HUP
 # ---- interface discovery ----------------------------------------------------
 detect_wifi_if() {
     local d
-    d=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
+    # The IPv4 default route may belong to a tunnel (IPIP/wg); the IPv6 one
+    # normally stays on the WiFi client, so look there first.
+    d=$(ip -6 route show default 2>/dev/null | awk '{print $5; exit}')
+    if ! { [ -n "$d" ] && [ -d "/sys/class/net/$d/wireless" ]; }; then
+        d=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
+    fi
     if [ -n "$d" ] && [ -d "/sys/class/net/$d/wireless" ]; then printf '%s' "$d"; return; fi
     for d in /sys/class/net/*; do
         [ -d "$d/wireless" ] || continue
@@ -121,7 +129,25 @@ wired_uplink() {
         return
     fi
     d=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
-    if [ -n "$d" ] && [ ! -d "/sys/class/net/$d/wireless" ]; then printf '%s' "$d"; fi
+    # A tunnel (zt4, dae4, wg0, tun0, ...) can own the default route but has
+    # no /sys/class/net/<if>/device symlink. Treating it as a wired uplink made
+    # wiplex disconnect the WiFi client (FREE_RADIO_ON_WIRED) and crash Intel
+    # firmware, so only a real NIC counts.
+    if [ -n "$d" ] && [ ! -d "/sys/class/net/$d/wireless" ] && [ -e "/sys/class/net/$d/device" ]; then
+        printf '%s' "$d"
+    fi
+}
+
+# Per-family egress for AP clients. IPv4 and IPv6 can leave through different
+# interfaces (an IPIP tunnel for IPv4, the WiFi client for IPv6), so each is
+# resolved independently; explicit config wins over autodetection.
+uplink4() {
+    if [ -n "$IPV4_UPLINK_IF" ]; then printf '%s' "$IPV4_UPLINK_IF"; return; fi
+    ip -4 route show default 2>/dev/null | awk '{print $5; exit}'
+}
+uplink6() {
+    if [ -n "$IPV6_UPLINK_IF" ]; then printf '%s' "$IPV6_UPLINK_IF"; return; fi
+    ip -6 route show default 2>/dev/null | awk '{print $5; exit}'
 }
 
 resolve_defaults() {
@@ -289,7 +315,11 @@ write_dnsmasq_conf() {
             echo "port=$DNS_PORT"
             echo "no-resolv"
             echo "dhcp-option=6,$AP_IP"
-            awk '/^nameserver/{print "server="$2}' /etc/resolv.conf
+            if [ -n "$DNS_UPSTREAM6" ]; then
+                echo "server=$DNS_UPSTREAM6"
+            else
+                awk '/^nameserver/{print "server="$2}' /etc/resolv.conf
+            fi
         fi
         echo "log-dhcp"
     } > "$DNSMASQ_CONF"
@@ -308,16 +338,19 @@ restart_dnsmasq() {
 }
 
 setup_nat() {
-    local up="$1"
+    local up="$1" v4up v6up
     nft delete table ip "$NFT_TABLE" 2>/dev/null
     nft add table ip "$NFT_TABLE"
     nft add chain ip "$NFT_TABLE" postrouting \
         '{ type nat hook postrouting priority srcnat; policy accept; }'
-    if [ -n "$up" ]; then
-        nft add rule ip "$NFT_TABLE" postrouting ip saddr "$AP_NET" oifname "$up" masquerade
+    v4up=$(uplink4); v6up=$(uplink6)
+    [ -n "$v4up" ] || v4up="$up"
+    [ -n "$v6up" ] || v6up="$up"
+    if [ -n "$v4up" ]; then
+        nft add rule ip "$NFT_TABLE" postrouting ip saddr "$AP_NET" oifname "$v4up" masquerade
     fi
     sysctl -qw net.ipv4.ip_forward=1
-    log "NAT: $AP_NET -> ${up:-none}"
+    log "NAT: $AP_NET -> $v4up"
 
     # ---- IPv6 ----
     # Always clear old v6 state so a reload can switch mode cleanly.
@@ -328,18 +361,21 @@ setup_nat() {
     sysctl -qw net.ipv6.conf.all.forwarding=1
     # Enabling forwarding makes accept_ra=1 ineffective; keep learning the
     # uplink's own default/prefix (needed for NAT66 on a native IPv6 uplink).
-    [ -n "$up" ] && sysctl -qw "net.ipv6.conf.$up.accept_ra=2" 2>/dev/null
+    [ -n "$v6up" ] && sysctl -qw "net.ipv6.conf.$v6up.accept_ra=2" 2>/dev/null
 
     if [ "$IPV6_MODE" = "nat66" ]; then
         nft add table ip6 "$NFT_TABLE"
         nft add chain ip6 "$NFT_TABLE" postrouting \
             '{ type nat hook postrouting priority srcnat; policy accept; }'
         # Match the real IPv6 egress, which may be a tunnel (e.g. wg0), not $up.
-        nft add rule ip6 "$NFT_TABLE" postrouting \
-            ip6 saddr "$AP_PREFIX6" oifname != "$AP_IF" masquerade
-        log "NAT66: $AP_PREFIX6 -> any uplink (except $AP_IF)"
+        if [ -n "$v6up" ]; then
+            nft add rule ip6 "$NFT_TABLE" postrouting ip6 saddr "$AP_PREFIX6" oifname "$v6up" masquerade
+        else
+            nft add rule ip6 "$NFT_TABLE" postrouting ip6 saddr "$AP_PREFIX6" oifname != "$AP_IF" masquerade
+        fi
+        log "NAT66: $AP_PREFIX6 -> $v6up"
     else
-        log "IPv6 routed: $AP_PREFIX6 via ${up:-uplink} (no NAT66)"
+        log "IPv6 routed: $AP_PREFIX6 via $v6up (no NAT66)"
     fi
 
     # Clamp TCP MSS for forwarded traffic: the IPv6 uplink may have a smaller
